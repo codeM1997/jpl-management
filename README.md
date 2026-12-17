@@ -30,3 +30,12 @@ If you are developing a production application, we recommend enabling type-aware
 ```
 
 See the [Oxlint rules documentation](https://oxc.rs/docs/guide/usage/linter/rules) for the full list of rules and categories.
+
+## Staging Test Accounts
+
+These accounts exist in the **staging** Firebase environment configured in `.env`. You can sign in using either the **Phone** or **Email** tab along with the 6-digit PIN.
+
+| Role | Name | Email | Phone | 6-Digit PIN | Tier |
+| :--- | :--- | :--- | :--- | :--- | :--- |
+| Admin | Test Admin | `testadmin@footballinvite.test` | `9999990001` | `123456` | Tier 1 |
+| Player | Test Player | `testplayer@footballinvite.test` | `9999990002` | `123456` | Tier 2 |

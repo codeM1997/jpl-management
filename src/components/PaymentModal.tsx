@@ -1,5 +1,5 @@
 import React, { useState, useRef } from 'react';
-import { X, Upload, CheckCircle } from 'lucide-react';
+import { X, Upload, CheckCircle, AlertTriangle, ShieldCheck, Loader2 } from 'lucide-react';
 import type { Match } from '../types';
 
 interface PaymentModalProps {
@@ -9,55 +9,241 @@ interface PaymentModalProps {
   onSuccess: (screenshotUrl: string) => Promise<void> | void;
 }
 
+interface VerificationResponse {
+  status: 'verified' | 'rejected' | 'unavailable';
+  utr?: string | null;
+  reason?: string;
+  details?: Record<string, unknown>;
+}
+
+type VerificationState = 'idle' | 'verified' | 'fallback';
+
+const MAX_IMAGE_WIDTH = 800;
+
+async function computeFileHash(file: File): Promise<string | null> {
+  if (!window.crypto?.subtle) return null;
+  try {
+    const buffer = await file.arrayBuffer();
+    const digest = await window.crypto.subtle.digest('SHA-256', buffer);
+    return Array.from(new Uint8Array(digest))
+      .map(byte => byte.toString(16).padStart(2, '0'))
+      .join('');
+  } catch {
+    return null;
+  }
+}
+
+function compressImageFile(file: File): Promise<string> {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onerror = () => reject(new Error('Failed to read image file.'));
+    reader.onload = (event) => {
+      const img = new Image();
+      img.onerror = () => reject(new Error('Invalid image file.'));
+      img.onload = () => {
+        const canvas = document.createElement('canvas');
+        const scaleSize = Math.min(1, MAX_IMAGE_WIDTH / img.width);
+        canvas.width = Math.round(img.width * scaleSize);
+        canvas.height = Math.round(img.height * scaleSize);
+
+        const ctx = canvas.getContext('2d');
+        if (!ctx) {
+          reject(new Error('Could not initialize image canvas.'));
+          return;
+        }
+        ctx.drawImage(img, 0, 0, canvas.width, canvas.height);
+        resolve(canvas.toDataURL('image/jpeg', 0.75));
+      };
+      img.src = event.target?.result as string;
+    };
+    reader.readAsDataURL(file);
+  });
+}
+
+async function isDuplicateFingerprint(fingerprintId: string, matchId: string, userId: string): Promise<boolean> {
+  try {
+    const { doc, getDoc } = await import('firebase/firestore');
+    const { db } = await import('../firebase');
+    const snap = await getDoc(doc(db, 'payment_fingerprints', fingerprintId));
+    if (!snap.exists()) return false;
+    const data = snap.data();
+    return data.matchId !== matchId || data.userId !== userId;
+  } catch {
+    return false;
+  }
+}
+
+async function verifyScreenshotWithAI(
+  imageDataUrl: string,
+  expectedAmount: number,
+  payeeName?: string,
+  upiId?: string
+): Promise<VerificationResponse> {
+  try {
+    const response = await fetch('/api/verify-payment', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        imageDataUrl,
+        expectedAmount,
+        payeeName,
+        upiId
+      })
+    });
+
+    if (!response.ok) {
+      return { status: 'unavailable', reason: `HTTP ${response.status}` };
+    }
+
+    const data = (await response.json()) as VerificationResponse;
+    if (data.status === 'verified' || data.status === 'rejected' || data.status === 'unavailable') {
+      return data;
+    }
+    return { status: 'unavailable' };
+  } catch {
+    return { status: 'unavailable', reason: 'Network error reaching /api/verify-payment' };
+  }
+}
+
 export const PaymentModal: React.FC<PaymentModalProps> = ({ match, userId, onClose, onSuccess }) => {
   const [uploading, setUploading] = useState(false);
+  const [verifying, setVerifying] = useState(false);
   const [preview, setPreview] = useState<string | null>(null);
+  const [errorMessage, setErrorMessage] = useState<string | null>(null);
+  const [verificationState, setVerificationState] = useState<VerificationState>('idle');
+  const [verifiedUtr, setVerifiedUtr] = useState<string | null>(null);
+  const [currentImageHash, setCurrentImageHash] = useState<string | null>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
+  const verificationRequestIdRef = useRef(0);
 
   const price = match.pricePerPerson || 0;
   const upiId = match.upiId || '';
 
-  const handleFileChange = (e: React.ChangeEvent<HTMLInputElement>) => {
+  const resetSelection = (error: string | null = null) => {
+    verificationRequestIdRef.current += 1;
+    setPreview(null);
+    setVerifying(false);
+    setVerificationState('idle');
+    setVerifiedUtr(null);
+    setCurrentImageHash(null);
+    setErrorMessage(error);
+    if (fileInputRef.current) {
+      fileInputRef.current.value = '';
+    }
+  };
+
+  const handleFileChange = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
     if (!file) return;
 
-    // Basic compression using Canvas
-    const reader = new FileReader();
-    reader.readAsDataURL(file);
-    reader.onload = (event) => {
-      const img = new Image();
-      img.src = event.target?.result as string;
-      img.onload = () => {
-        const canvas = document.createElement('canvas');
-        const MAX_WIDTH = 800;
-        const scaleSize = MAX_WIDTH / img.width;
-        canvas.width = MAX_WIDTH;
-        canvas.height = img.height * scaleSize;
-        
-        const ctx = canvas.getContext('2d');
-        ctx?.drawImage(img, 0, 0, canvas.width, canvas.height);
-        
-        const compressedDataUrl = canvas.toDataURL('image/jpeg', 0.7); // 70% quality
-        setPreview(compressedDataUrl);
-      };
-    };
+    const requestId = ++verificationRequestIdRef.current;
+    setErrorMessage(null);
+    setVerificationState('idle');
+    setVerifiedUtr(null);
+    setVerifying(true);
+
+    try {
+      const [compressedDataUrl, imageHash] = await Promise.all([
+        compressImageFile(file),
+        computeFileHash(file)
+      ]);
+      if (requestId !== verificationRequestIdRef.current) return;
+
+      setPreview(compressedDataUrl);
+      setCurrentImageHash(imageHash);
+
+      if (imageHash) {
+        const duplicateImage = await isDuplicateFingerprint(`hash_${imageHash}`, match.id, userId);
+        if (requestId !== verificationRequestIdRef.current) return;
+        if (duplicateImage) {
+          resetSelection('This screenshot has already been used. Please upload a fresh payment screenshot.');
+          return;
+        }
+      }
+
+      const aiResult = await verifyScreenshotWithAI(compressedDataUrl, price, match.payeeName, upiId);
+      if (requestId !== verificationRequestIdRef.current) return;
+
+      console.group('[PaymentAI] Verification Output');
+      console.log('File:', file.name, '| Expected Amount:', price);
+      console.log('Result:', aiResult);
+      console.groupEnd();
+
+      if (aiResult.status === 'rejected') {
+        resetSelection(aiResult.reason || 'This does not appear to be a valid payment screenshot.');
+        return;
+      }
+
+      if (aiResult.status === 'verified') {
+        const cleanUtr = aiResult.utr ? aiResult.utr.trim().replace(/[^a-zA-Z0-9_-]/g, '') : null;
+        if (cleanUtr) {
+          const duplicateUtr = await isDuplicateFingerprint(`utr_${cleanUtr}`, match.id, userId);
+          if (requestId !== verificationRequestIdRef.current) return;
+          if (duplicateUtr) {
+            resetSelection('This UPI transaction (UTR) has already been used for another registration.');
+            return;
+          }
+        }
+        setVerifiedUtr(cleanUtr);
+        setVerificationState('verified');
+      } else {
+        // Fallback to standard manual organizer verification when AI service is unavailable
+        setVerificationState('fallback');
+      }
+    } catch {
+      if (requestId !== verificationRequestIdRef.current) return;
+      resetSelection('Could not read the selected image. Please try another screenshot.');
+    } finally {
+      if (requestId === verificationRequestIdRef.current) {
+        setVerifying(false);
+      }
+    }
   };
 
   const handleUpload = async () => {
-    if (!preview) return;
+    if (!preview || verifying) return;
     setUploading(true);
     try {
-      // Option B: Store 100% free base64 in Firestore instead of Firebase Storage
       const { doc, setDoc } = await import('firebase/firestore');
       const { db } = await import('../firebase');
-      
+
       const proofId = `${match.id}_${userId}`;
+      const nowIso = new Date().toISOString();
+
       await setDoc(doc(db, 'payment_proofs', proofId), {
         matchId: match.id,
         userId: userId,
         dataUrl: preview,
-        createdAt: new Date().toISOString()
+        imageHash: currentImageHash,
+        utr: verifiedUtr,
+        verificationStatus: verificationState,
+        createdAt: nowIso
       });
+
+      const fingerprintWrites: Promise<void>[] = [];
+      if (currentImageHash) {
+        fingerprintWrites.push(
+          setDoc(doc(db, 'payment_fingerprints', `hash_${currentImageHash}`), {
+            type: 'hash',
+            matchId: match.id,
+            userId,
+            createdAt: nowIso
+          })
+        );
+      }
+      if (verifiedUtr) {
+        fingerprintWrites.push(
+          setDoc(doc(db, 'payment_fingerprints', `utr_${verifiedUtr}`), {
+            type: 'utr',
+            matchId: match.id,
+            userId,
+            createdAt: nowIso
+          })
+        );
+      }
+      if (fingerprintWrites.length > 0) {
+        await Promise.allSettled(fingerprintWrites);
+      }
 
       // Wait for the RSVP transaction to complete before stopping the spinner
       await onSuccess("firestore_stored");
@@ -69,7 +255,6 @@ export const PaymentModal: React.FC<PaymentModalProps> = ({ match, userId, onClo
     }
   };
 
-
   return (
     <div className="fixed inset-0 bg-black/60 z-50 flex items-center justify-center p-4">
       <div className="bg-white rounded-2xl w-full max-w-md max-h-[92vh] flex flex-col overflow-hidden shadow-2xl animate-fade-in-up">
@@ -80,7 +265,7 @@ export const PaymentModal: React.FC<PaymentModalProps> = ({ match, userId, onClo
             <X className="w-6 h-6" />
           </button>
         </div>
-        
+
         <div className="p-6 overflow-y-auto">
           <div className="text-center mb-6">
             <p className="text-gray-500 text-sm font-medium mb-1">Match Fee</p>
@@ -95,9 +280,9 @@ export const PaymentModal: React.FC<PaymentModalProps> = ({ match, userId, onClo
             {match.upiQrCode && (
               <div className="mb-3 flex flex-col items-center">
                 <div className="p-2 bg-white rounded-xl shadow-sm border border-gray-200 inline-block">
-                  <img 
-                    src={match.upiQrCode} 
-                    alt="UPI QR Code" 
+                  <img
+                    src={match.upiQrCode}
+                    alt="UPI QR Code"
                     className="w-44 h-44 object-contain rounded-lg"
                   />
                 </div>
@@ -107,7 +292,7 @@ export const PaymentModal: React.FC<PaymentModalProps> = ({ match, userId, onClo
 
             <div className="flex items-center justify-center gap-2 mb-2">
               <span className="text-lg md:text-xl font-black text-emerald-700 select-all tracking-wide font-mono">{upiId}</span>
-              <button 
+              <button
                 onClick={() => {
                   navigator.clipboard.writeText(upiId);
                   alert("UPI ID copied to clipboard!");
@@ -123,37 +308,79 @@ export const PaymentModal: React.FC<PaymentModalProps> = ({ match, userId, onClo
 
           <div className="mb-6">
             <p className="text-sm font-bold text-gray-700 uppercase tracking-wider mb-2">2. Upload Screenshot</p>
-            {!preview ? (
-              <div 
-                onClick={() => fileInputRef.current?.click()}
-                className="border-2 border-dashed border-gray-300 rounded-xl p-8 text-center cursor-pointer hover:bg-gray-50 transition hover:border-emerald-400"
-              >
-                <Upload className="w-8 h-8 text-gray-400 mx-auto mb-2" />
-                <p className="text-sm font-bold text-gray-600">Tap to upload payment screenshot</p>
-              </div>
-            ) : (
-              <div className="relative">
-                <img src={preview} alt="Preview" className="w-full h-48 object-cover rounded-xl border border-gray-200" />
-                <button 
-                  onClick={() => setPreview(null)}
-                  className="absolute top-2 right-2 bg-black/50 hover:bg-black/70 text-white p-1.5 rounded-full backdrop-blur-sm"
-                >
-                  <X className="w-4 h-4" />
-                </button>
+
+            {errorMessage && (
+              <div className="mb-3 p-3 rounded-xl bg-red-50 border border-red-200 text-red-700 text-xs font-semibold flex items-start gap-2">
+                <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5 text-red-500" />
+                <span>{errorMessage}</span>
               </div>
             )}
-            <input 
-              type="file" 
-              accept="image/*" 
-              className="hidden" 
+
+            {!preview ? (
+              <div
+                onClick={() => !verifying && fileInputRef.current?.click()}
+                className="border-2 border-dashed border-gray-300 rounded-xl p-8 text-center cursor-pointer hover:bg-gray-50 transition hover:border-emerald-400"
+              >
+                {verifying ? (
+                  <>
+                    <Loader2 className="w-8 h-8 text-emerald-600 mx-auto mb-2 animate-spin" />
+                    <p className="text-sm font-bold text-gray-700">Verifying screenshot...</p>
+                  </>
+                ) : (
+                  <>
+                    <Upload className="w-8 h-8 text-gray-400 mx-auto mb-2" />
+                    <p className="text-sm font-bold text-gray-600">Tap to upload payment screenshot</p>
+                  </>
+                )}
+              </div>
+            ) : (
+              <div className="space-y-2">
+                <div className="relative">
+                  <img src={preview} alt="Preview" className="w-full h-48 object-cover rounded-xl border border-gray-200" />
+                  <button
+                    onClick={() => resetSelection(null)}
+                    className="absolute top-2 right-2 bg-black/50 hover:bg-black/70 text-white p-1.5 rounded-full backdrop-blur-sm"
+                    title="Remove screenshot"
+                  >
+                    <X className="w-4 h-4" />
+                  </button>
+                </div>
+
+                {verifying && (
+                  <div className="p-2.5 rounded-lg bg-gray-100 text-gray-700 text-xs font-semibold flex items-center gap-2">
+                    <Loader2 className="w-4 h-4 animate-spin text-emerald-600 shrink-0" />
+                    <span>Checking payment screenshot...</span>
+                  </div>
+                )}
+
+                {!verifying && verificationState === 'verified' && (
+                  <div className="p-2.5 rounded-lg bg-emerald-50 border border-emerald-200 text-emerald-800 text-xs font-semibold flex items-center gap-2">
+                    <ShieldCheck className="w-4 h-4 text-emerald-600 shrink-0" />
+                    <span>
+                      Payment screenshot verified{verifiedUtr ? ` (Ref: ${verifiedUtr})` : ''}.
+                    </span>
+                  </div>
+                )}
+
+                {!verifying && verificationState === 'fallback' && (
+                  <div className="p-2.5 rounded-lg bg-amber-50 border border-amber-200 text-amber-800 text-xs font-medium">
+                    Auto-verification is temporarily unavailable. You can still submit this screenshot for organizer review.
+                  </div>
+                )}
+              </div>
+            )}
+            <input
+              type="file"
+              accept="image/*"
+              className="hidden"
               ref={fileInputRef}
               onChange={handleFileChange}
             />
           </div>
 
-          <button 
+          <button
             onClick={handleUpload}
-            disabled={!preview || uploading}
+            disabled={!preview || verifying || uploading}
             className="w-full bg-gray-900 hover:bg-black text-white font-bold py-4 rounded-xl disabled:opacity-50 disabled:cursor-not-allowed flex items-center justify-center gap-2 transition"
           >
             {uploading ? (
