@@ -236,6 +236,8 @@ export const ManageMatch: React.FC = () => {
   const [saving, setSaving] = useState(false);
   const [activeId, setActiveId] = useState<string | null>(null);
   const [guestName, setGuestName] = useState('');
+  const [guestRating, setGuestRating] = useState<string>('5');
+  const [guestPosition, setGuestPosition] = useState<Position | 'ANY'>('MID');
 
   const handleSaveScoreAndStats = async (data: {
     scoreRed: number;
@@ -297,11 +299,31 @@ export const ManageMatch: React.FC = () => {
     }
 
     try {
+      const parsedRating = Number(guestRating);
+      const safeRating = Number.isFinite(parsedRating)
+        ? Math.round(Math.min(10, Math.max(1, parsedRating)) * 2) / 2
+        : 5;
+      const isFlex = guestPosition === 'ANY';
+      const resolvedPosition: Position = isFlex ? 'MID' : guestPosition;
+
       const guestUid = `guest:${guestName.trim()}:${Date.now()}`;
       const newRoster = [...match.roster, guestUid];
-      await updateDoc(doc(db, 'matches', matchId), { roster: newRoster });
+      const newGuestDetails = {
+        ...(match.guestDetails || {}),
+        [guestUid]: {
+          rating: safeRating,
+          position: resolvedPosition,
+          happyAnywhere: isFlex,
+        }
+      };
+      await updateDoc(doc(db, 'matches', matchId), {
+        roster: newRoster,
+        guestDetails: newGuestDetails
+      });
       
       setGuestName('');
+      setGuestRating('5');
+      setGuestPosition('MID');
     } catch (err) {
       console.error(err);
       alert('Failed to add guest.');
@@ -356,6 +378,13 @@ export const ManageMatch: React.FC = () => {
           // Inject guests seamlessly into local state
           guestUids.forEach(uid => {
             const guestName = uid.split(':')[1];
+            const details = m.guestDetails?.[uid];
+            const rating =
+              typeof details?.rating === 'number' && Number.isFinite(details.rating)
+                ? Math.min(10, Math.max(1, details.rating))
+                : 5;
+            const primaryPosition: Position = details?.position || 'MID';
+            const happyAnywhere = Boolean(details?.happyAnywhere);
             userMap[uid] = {
               uid: uid,
               name: guestName + ' (Guest)',
@@ -364,8 +393,16 @@ export const ManageMatch: React.FC = () => {
               createdAt: Date.now(),
               role: 'player',
               tier: 2,
-              primaryPosition: 'MID',
-              gkRating: null,
+              primaryPosition,
+              happyAnywhere,
+              pace: rating,
+              stamina: rating,
+              dribbling: rating,
+              passing: rating,
+              finishing: rating,
+              defending: rating,
+              gameIQ: rating,
+              gkRating: primaryPosition === 'GK' || happyAnywhere ? rating : null,
             } as AppUser;
           });
           
@@ -652,11 +689,18 @@ export const ManageMatch: React.FC = () => {
       if (newPayments[uid]) {
         delete newPayments[uid];
       }
-      
-      await updateDoc(doc(db, 'matches', matchId), { 
+
+      const updatePayload: Record<string, any> = {
         roster: newRoster,
         payments: newPayments
-      });
+      };
+      if (match.guestDetails?.[uid]) {
+        const newGuestDetails = { ...match.guestDetails };
+        delete newGuestDetails[uid];
+        updatePayload.guestDetails = newGuestDetails;
+      }
+      
+      await updateDoc(doc(db, 'matches', matchId), updatePayload);
       
       setUnassigned(prev => prev.filter(id => id !== uid));
       setTeamRed(prev => prev.filter(id => id !== uid));
@@ -1035,20 +1079,53 @@ export const ManageMatch: React.FC = () => {
                   </div>
 
                   {/* Add Temporary Guest */}
-                  <form onSubmit={handleAddGuest}>
-                    <label className="text-xs font-bold text-gray-500 uppercase tracking-wider mb-2 block">Add Temporary Guest</label>
-                    <div className="flex gap-2">
-                      <input 
-                        type="text" 
-                        placeholder="Guest Name..." 
-                        value={guestName}
-                        onChange={e => setGuestName(e.target.value)}
-                        className="flex-grow text-sm border-gray-300 rounded-lg focus:ring-emerald-500 focus:border-emerald-500"
-                      />
+                  <form onSubmit={handleAddGuest} className="space-y-2">
+                    <label className="text-xs font-bold text-gray-500 uppercase tracking-wider block">Add Temporary Guest</label>
+                    <input 
+                      type="text" 
+                      placeholder="Guest Name..." 
+                      value={guestName}
+                      onChange={e => setGuestName(e.target.value)}
+                      className="w-full text-sm border-gray-300 rounded-lg focus:ring-emerald-500 focus:border-emerald-500"
+                    />
+                    <div className="flex gap-2 items-center">
+                      <div className="flex items-center gap-1.5" title="Average rating (1-10)">
+                        <span className="text-[11px] font-bold text-gray-500">Rtg</span>
+                        <input
+                          type="number"
+                          min="1"
+                          max="10"
+                          step="0.5"
+                          value={guestRating}
+                          onChange={e => setGuestRating(e.target.value)}
+                          onBlur={() => {
+                            const parsed = Number(guestRating);
+                            if (!Number.isFinite(parsed)) {
+                              setGuestRating('5');
+                            } else {
+                              setGuestRating(String(Math.round(Math.min(10, Math.max(1, parsed)) * 2) / 2));
+                            }
+                          }}
+                          className="w-16 text-sm border-gray-300 rounded-lg focus:ring-emerald-500 focus:border-emerald-500 px-2 py-1.5"
+                          aria-label="Guest rating (1 to 10)"
+                        />
+                      </div>
+                      <select
+                        value={guestPosition}
+                        onChange={e => setGuestPosition(e.target.value as Position | 'ANY')}
+                        className="flex-grow text-sm border-gray-300 rounded-lg focus:ring-emerald-500 focus:border-emerald-500 py-1.5"
+                        aria-label="Guest preferred position"
+                      >
+                        <option value="MID">MID</option>
+                        <option value="DEF">DEF</option>
+                        <option value="FWD">FWD</option>
+                        <option value="GK">GK</option>
+                        <option value="ANY">Any (Flex)</option>
+                      </select>
                       <button 
                         type="submit" 
                         disabled={!guestName.trim()}
-                        className="bg-gray-200 hover:bg-emerald-600 hover:text-white disabled:opacity-50 text-gray-700 font-bold px-3 rounded-lg transition"
+                        className="bg-gray-200 hover:bg-emerald-600 hover:text-white disabled:opacity-50 text-gray-700 font-bold px-3 py-1.5 rounded-lg transition shrink-0"
                       >
                         Add
                       </button>

@@ -77,6 +77,7 @@ export interface Match {
   };
   paymentsSettled?: boolean;
   paymentsSettledAt?: string;
+  guestDetails?: Record<string, { rating: number; position: Position; happyAnywhere?: boolean }>;
   scoreRed?: number;
   scoreWhite?: number;
   playerStats?: Record<string, PlayerMatchStats>;
