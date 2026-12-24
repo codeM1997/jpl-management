@@ -7,7 +7,7 @@ import { Navbar } from '../components/Navbar';
 import { DndContext, pointerWithin, KeyboardSensor, PointerSensor, useSensor, useSensors, DragOverlay, type DragEndEvent } from '@dnd-kit/core';
 import { arrayMove, SortableContext, sortableKeyboardCoordinates, verticalListSortingStrategy, useSortable } from '@dnd-kit/sortable';
 import { CSS } from '@dnd-kit/utilities';
-import { ArrowLeft, Users, Shield, Save, X, PlusCircle, Share2, Sparkles, Trophy, Lock, Unlock, Trash2 } from 'lucide-react';
+import { ArrowLeft, Users, Shield, Save, X, PlusCircle, Share2, Sparkles, Trophy, Lock, Unlock, Trash2, Pencil } from 'lucide-react';
 import { PaymentProofImage } from '../components/PaymentProofImage';
 import { MatchScoreModal } from '../components/MatchScoreModal';
 import { generateBalancedTeams, normalizePlayer, getPlayerEffectiveRating } from '../utils/ratingEngine';
@@ -20,13 +20,14 @@ interface SortablePlayerProps {
   onPositionChange?: (uid: string, newPos: Position) => void;
   disabled?: boolean;
   onRemove?: (uid: string) => void;
+  onEditGuest?: (uid: string) => void;
   isPaid?: boolean;
   paymentStatus?: 'paid' | 'pending' | 'unpaid';
   isCashPending?: boolean;
   onTogglePaid?: (uid: string) => void;
 }
 
-const SortablePlayer: React.FC<SortablePlayerProps> = ({ user, assignedPosition, onPositionChange, disabled, onRemove, paymentStatus, isCashPending }) => {
+const SortablePlayer: React.FC<SortablePlayerProps> = ({ user, assignedPosition, onPositionChange, disabled, onRemove, onEditGuest, paymentStatus, isCashPending }) => {
   const { attributes, listeners, setNodeRef, transform, transition, isDragging } = useSortable({ id: user.uid, disabled });
   const norm = normalizePlayer(user);
   const effectiveInfo = assignedPosition ? getPlayerEffectiveRating(norm, assignedPosition) : null;
@@ -104,7 +105,9 @@ const SortablePlayer: React.FC<SortablePlayerProps> = ({ user, assignedPosition,
           </div>
         ) : (
           <div className="text-[10px] text-gray-500 mt-0.5 flex items-center gap-1.5 whitespace-nowrap overflow-hidden">
-            <span className="font-bold text-emerald-700">Pos: {norm.primaryPosition}{norm.secondaryPosition ? `/${norm.secondaryPosition}` : ''}</span>
+            <span className="font-bold text-emerald-700">
+              Pos: {user.uid.startsWith('guest:') && norm.happyAnywhere ? 'ANY (Flex)' : `${norm.primaryPosition}${norm.secondaryPosition ? `/${norm.secondaryPosition}` : ''}`}
+            </span>
             <span className="text-gray-300">|</span>
             <span className="font-mono text-gray-600">D:{norm.calculated.def} M:{norm.calculated.mid} F:{norm.calculated.fwd}</span>
           </div>
@@ -123,6 +126,15 @@ const SortablePlayer: React.FC<SortablePlayerProps> = ({ user, assignedPosition,
           >
             {paymentStatus === 'paid' ? '✓ PAID' : paymentStatus === 'pending' ? (isCashPending ? '⌛ CASH' : '⌛ PENDING') : 'UNPAID'}
           </span>
+        )}
+        {!disabled && onEditGuest && user.uid.startsWith('guest:') && (
+          <button
+            onClick={() => onEditGuest(user.uid)}
+            className="p-1 text-gray-500 hover:text-emerald-700 hover:bg-emerald-50 rounded"
+            title="Edit guest rating & position"
+          >
+            <Pencil className="w-3.5 h-3.5" />
+          </button>
         )}
         {!disabled && onRemove && (
           <button onClick={() => onRemove(user.uid)} className="p-1 text-red-500 hover:bg-red-50 rounded" title="Remove from Match">
@@ -238,6 +250,53 @@ export const ManageMatch: React.FC = () => {
   const [guestName, setGuestName] = useState('');
   const [guestRating, setGuestRating] = useState<string>('5');
   const [guestPosition, setGuestPosition] = useState<Position | 'ANY'>('MID');
+  const [editingGuestUid, setEditingGuestUid] = useState<string | null>(null);
+  const [editGuestRating, setEditGuestRating] = useState<string>('5');
+  const [editGuestPosition, setEditGuestPosition] = useState<Position | 'ANY'>('MID');
+  const [savingGuest, setSavingGuest] = useState(false);
+
+  const openEditGuestModal = (uid: string) => {
+    const details = match?.guestDetails?.[uid];
+    const currentRating =
+      typeof details?.rating === 'number' && Number.isFinite(details.rating)
+        ? Math.min(10, Math.max(1, details.rating))
+        : 5;
+    setEditingGuestUid(uid);
+    setEditGuestRating(String(currentRating));
+    setEditGuestPosition(details?.happyAnywhere ? 'ANY' : (details?.position || 'MID'));
+  };
+
+  const handleSaveGuestEdit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!editingGuestUid || !matchId || !match) return;
+    setSavingGuest(true);
+    try {
+      const parsedRating = Number(editGuestRating);
+      const safeRating = Number.isFinite(parsedRating)
+        ? Math.round(Math.min(10, Math.max(1, parsedRating)) * 2) / 2
+        : 5;
+      const isFlex = editGuestPosition === 'ANY';
+      const resolvedPosition: Position = isFlex ? 'MID' : editGuestPosition;
+
+      const newGuestDetails = {
+        ...(match.guestDetails || {}),
+        [editingGuestUid]: {
+          rating: safeRating,
+          position: resolvedPosition,
+          happyAnywhere: isFlex,
+        }
+      };
+
+      await updateDoc(doc(db, 'matches', matchId), { guestDetails: newGuestDetails });
+      setAutoBalanceScore(null);
+      setEditingGuestUid(null);
+    } catch (err) {
+      console.error(err);
+      alert('Failed to update guest details.');
+    } finally {
+      setSavingGuest(false);
+    }
+  };
 
   const handleSaveScoreAndStats = async (data: {
     scoreRed: number;
@@ -1024,6 +1083,7 @@ export const ManageMatch: React.FC = () => {
                     user={players[uid]}
                     disabled={isLocked}
                     onRemove={handleRemoveFromRoster}
+                    onEditGuest={openEditGuestModal}
                     paymentStatus={getPaymentStatus(uid)}
                     isCashPending={match.payments?.[uid]?.paymentMethod === 'cash' && !match.payments?.[uid]?.verified}
                   />
@@ -1086,7 +1146,7 @@ export const ManageMatch: React.FC = () => {
                       placeholder="Guest Name..." 
                       value={guestName}
                       onChange={e => setGuestName(e.target.value)}
-                      className="w-full text-sm border-gray-300 rounded-lg focus:ring-emerald-500 focus:border-emerald-500"
+                      className="w-full text-sm bg-white border border-gray-300 rounded-lg px-2.5 py-1.5 focus:ring-emerald-500 focus:border-emerald-500"
                     />
                     <div className="flex gap-2 items-center">
                       <div className="flex items-center gap-1.5" title="Average rating (1-10)">
@@ -1106,14 +1166,14 @@ export const ManageMatch: React.FC = () => {
                               setGuestRating(String(Math.round(Math.min(10, Math.max(1, parsed)) * 2) / 2));
                             }
                           }}
-                          className="w-16 text-sm border-gray-300 rounded-lg focus:ring-emerald-500 focus:border-emerald-500 px-2 py-1.5"
+                          className="w-16 text-sm bg-white border border-gray-300 rounded-lg focus:ring-emerald-500 focus:border-emerald-500 px-2 py-1.5"
                           aria-label="Guest rating (1 to 10)"
                         />
                       </div>
                       <select
                         value={guestPosition}
                         onChange={e => setGuestPosition(e.target.value as Position | 'ANY')}
-                        className="flex-grow text-sm border-gray-300 rounded-lg focus:ring-emerald-500 focus:border-emerald-500 py-1.5"
+                        className="flex-grow text-sm bg-white border border-gray-300 rounded-lg focus:ring-emerald-500 focus:border-emerald-500 px-2 py-1.5"
                         aria-label="Guest preferred position"
                       >
                         <option value="MID">MID</option>
@@ -1157,6 +1217,7 @@ export const ManageMatch: React.FC = () => {
                     onPositionChange={handlePositionChange}
                     disabled={isLocked} 
                     onRemove={handleRemoveFromRoster} 
+                    onEditGuest={openEditGuestModal}
                     paymentStatus={getPaymentStatus(uid)} 
                     isCashPending={match.payments?.[uid]?.paymentMethod === 'cash' && !match.payments?.[uid]?.verified}
                   />
@@ -1191,6 +1252,7 @@ export const ManageMatch: React.FC = () => {
                     onPositionChange={handlePositionChange}
                     disabled={isLocked} 
                     onRemove={handleRemoveFromRoster} 
+                    onEditGuest={openEditGuestModal}
                     paymentStatus={getPaymentStatus(uid)} 
                     isCashPending={match.payments?.[uid]?.paymentMethod === 'cash' && !match.payments?.[uid]?.verified}
                   />
@@ -1404,6 +1466,85 @@ export const ManageMatch: React.FC = () => {
             onSave={handleSaveScoreAndStats}
             onClearScore={handleClearScore}
           />
+        )}
+
+        {editingGuestUid && (
+          <div className="fixed inset-0 bg-black/50 flex items-center justify-center p-4 z-50">
+            <form
+              onSubmit={handleSaveGuestEdit}
+              className="bg-white rounded-2xl shadow-2xl w-full max-w-xs p-5 space-y-4"
+            >
+              <div className="flex items-center justify-between border-b border-gray-100 pb-3">
+                <div>
+                  <h3 className="text-base font-bold text-gray-900">Edit Guest</h3>
+                  <p className="text-xs text-gray-500">{players[editingGuestUid]?.name || editingGuestUid.split(':')[1]}</p>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setEditingGuestUid(null)}
+                  className="text-gray-400 hover:text-gray-600 p-1 rounded-lg hover:bg-gray-100"
+                >
+                  <X className="w-4 h-4" />
+                </button>
+              </div>
+
+              <div className="space-y-3">
+                <div>
+                  <label className="text-xs font-bold text-gray-700 block mb-1">Average Rating (1–10)</label>
+                  <input
+                    type="number"
+                    min="1"
+                    max="10"
+                    step="0.5"
+                    value={editGuestRating}
+                    onChange={e => setEditGuestRating(e.target.value)}
+                    onBlur={() => {
+                      const parsed = Number(editGuestRating);
+                      if (!Number.isFinite(parsed)) {
+                        setEditGuestRating('5');
+                      } else {
+                        setEditGuestRating(String(Math.round(Math.min(10, Math.max(1, parsed)) * 2) / 2));
+                      }
+                    }}
+                    className="w-full text-sm bg-white border border-gray-300 rounded-lg px-3 py-2 focus:ring-emerald-500 focus:border-emerald-500"
+                  />
+                  <p className="text-[11px] text-gray-400 mt-1">Applied equally to all attributes (DEF, MID, FWD).</p>
+                </div>
+
+                <div>
+                  <label className="text-xs font-bold text-gray-700 block mb-1">Preferred Position</label>
+                  <select
+                    value={editGuestPosition}
+                    onChange={e => setEditGuestPosition(e.target.value as Position | 'ANY')}
+                    className="w-full text-sm bg-white border border-gray-300 rounded-lg px-3 py-2 focus:ring-emerald-500 focus:border-emerald-500"
+                  >
+                    <option value="MID">MID</option>
+                    <option value="DEF">DEF</option>
+                    <option value="FWD">FWD</option>
+                    <option value="GK">GK</option>
+                    <option value="ANY">Any (Flex)</option>
+                  </select>
+                </div>
+              </div>
+
+              <div className="flex gap-2 pt-2">
+                <button
+                  type="button"
+                  onClick={() => setEditingGuestUid(null)}
+                  className="flex-1 bg-gray-100 hover:bg-gray-200 text-gray-700 text-sm font-bold py-2 rounded-lg transition"
+                >
+                  Cancel
+                </button>
+                <button
+                  type="submit"
+                  disabled={savingGuest}
+                  className="flex-1 bg-emerald-600 hover:bg-emerald-700 disabled:opacity-50 text-white text-sm font-bold py-2 rounded-lg transition"
+                >
+                  {savingGuest ? 'Saving...' : 'Save'}
+                </button>
+              </div>
+            </form>
+          </div>
         )}
       </main>
     </div>
