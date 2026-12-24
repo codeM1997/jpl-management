@@ -801,6 +801,11 @@ export const AdminMatches: React.FC = () => {
                   }`}>
                     {match.status}
                   </span>
+                  {match.paymentsSettled && (
+                    <span className="px-3 py-1 rounded-full text-xs font-black uppercase bg-emerald-600 text-white shadow-xs">
+                      ALL PAID
+                    </span>
+                  )}
                   
                   <div className="flex gap-2">
                     {isCompleted ? (
@@ -830,38 +835,58 @@ export const AdminMatches: React.FC = () => {
                       </button>
                     )}
                     
-                    {match.payments && Object.values(match.payments).some((p: any) => p.screenshotUrl) && (
+                    {((match.payments && Object.values(match.payments).some((p: any) => p.screenshotUrl)) || (!match.paymentsSettled && (match.pricePerPerson || 0) > 0 && match.roster.length > 0)) && (
                       <button 
                         onClick={async () => {
-                          if (window.confirm("Are you sure? This will permanently delete all uploaded payment screenshots for this match to save database space. (Player 'Paid' status will remain intact)")) {
+                          const unpaidOrUnverifiedCount = (match.roster || []).filter(uid => {
+                            if (match.paidPlayers?.includes(uid)) return false;
+                            return !match.payments?.[uid]?.verified;
+                          }).length;
+
+                          const warningPrefix = unpaidOrUnverifiedCount > 0
+                            ? `⚠️ Warning: ${unpaidOrUnverifiedCount} roster player(s) are still unpaid or unverified.\n\n`
+                            : '';
+
+                          if (window.confirm(`${warningPrefix}Mark payments as settled (ALL PAID) for this match? This will permanently delete all uploaded payment screenshots to save database space. (Player 'Paid' status will remain intact)`)) {
                             const { deleteDoc, doc, updateDoc } = await import('firebase/firestore');
                             let count = 0;
-                            const newPayments = { ...match.payments };
-                            let hasUpdates = false;
+                            const newPayments = match.payments ? { ...match.payments } : undefined;
+                            let hasPaymentUpdates = false;
                             
-                            for (const uid in match.payments) {
-                              try {
-                                if (match.payments[uid].screenshotUrl) {
-                                  if (match.payments[uid].screenshotUrl === "firestore_stored") {
-                                    await deleteDoc(doc(db, 'payment_proofs', `${match.id}_${uid}`));
+                            if (match.payments && newPayments) {
+                              for (const uid in match.payments) {
+                                try {
+                                  if (match.payments[uid].screenshotUrl) {
+                                    if (match.payments[uid].screenshotUrl === "firestore_stored") {
+                                      await deleteDoc(doc(db, 'payment_proofs', `${match.id}_${uid}`));
+                                    }
+                                    delete (newPayments[uid] as any).screenshotUrl;
+                                    hasPaymentUpdates = true;
+                                    count++;
                                   }
-                                  delete (newPayments[uid] as any).screenshotUrl;
-                                  hasUpdates = true;
-                                  count++;
+                                } catch (e) {
+                                  console.error("Failed to delete proof", e);
                                 }
-                              } catch (e) {
-                                console.error("Failed to delete proof", e);
                               }
                             }
                             
-                            if (hasUpdates) {
-                              await updateDoc(doc(db, 'matches', match.id), { payments: newPayments });
+                            const updatePayload: Record<string, any> = {
+                              paymentsSettled: true,
+                              paymentsSettledAt: new Date().toISOString()
+                            };
+                            if (hasPaymentUpdates && newPayments) {
+                              updatePayload.payments = newPayments;
                             }
-                            alert(`Payments settled! Successfully deleted ${count} screenshots to free up database storage.`);
+                            await updateDoc(doc(db, 'matches', match.id), updatePayload);
+                            alert(
+                              count > 0
+                                ? `Payments settled! Match marked as ALL PAID and deleted ${count} screenshot(s) to free up database storage.`
+                                : 'Payments settled! Match marked as ALL PAID.'
+                            );
                           }
                         }} 
                         className="p-2 bg-indigo-50 hover:bg-indigo-100 text-indigo-700 rounded-lg text-xs font-bold transition flex items-center justify-center gap-1" 
-                        title="Delete all screenshot files to save space"
+                        title="Mark payments as settled and delete all screenshot files to save space"
                       >
                         <Shield className="w-4 h-4" />
                         Settle Payments

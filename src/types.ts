@@ -33,6 +33,7 @@ export interface AppUser {
   iqRating?: number;      // 1-10
 
   fcmToken?: string | null;
+  allowCashPayment?: boolean;
   createdAt: any;
 }
 
@@ -68,11 +69,14 @@ export interface Match {
   payeeName?: string;
   payments?: {
     [uid: string]: {
-      screenshotUrl: string;
+      screenshotUrl?: string;
       verified: boolean;
       uploadedAt: string;
+      paymentMethod?: 'upi' | 'cash';
     }
   };
+  paymentsSettled?: boolean;
+  paymentsSettledAt?: string;
   scoreRed?: number;
   scoreWhite?: number;
   playerStats?: Record<string, PlayerMatchStats>;

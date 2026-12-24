@@ -22,10 +22,11 @@ interface SortablePlayerProps {
   onRemove?: (uid: string) => void;
   isPaid?: boolean;
   paymentStatus?: 'paid' | 'pending' | 'unpaid';
+  isCashPending?: boolean;
   onTogglePaid?: (uid: string) => void;
 }
 
-const SortablePlayer: React.FC<SortablePlayerProps> = ({ user, assignedPosition, onPositionChange, disabled, onRemove, paymentStatus }) => {
+const SortablePlayer: React.FC<SortablePlayerProps> = ({ user, assignedPosition, onPositionChange, disabled, onRemove, paymentStatus, isCashPending }) => {
   const { attributes, listeners, setNodeRef, transform, transition, isDragging } = useSortable({ id: user.uid, disabled });
   const norm = normalizePlayer(user);
   const effectiveInfo = assignedPosition ? getPlayerEffectiveRating(norm, assignedPosition) : null;
@@ -120,7 +121,7 @@ const SortablePlayer: React.FC<SortablePlayerProps> = ({ user, assignedPosition,
                 : 'bg-red-50 text-red-600 border-red-200'
             }`}
           >
-            {paymentStatus === 'paid' ? '✓ PAID' : paymentStatus === 'pending' ? '⌛ PENDING' : 'UNPAID'}
+            {paymentStatus === 'paid' ? '✓ PAID' : paymentStatus === 'pending' ? (isCashPending ? '⌛ CASH' : '⌛ PENDING') : 'UNPAID'}
           </span>
         )}
         {!disabled && onRemove && (
@@ -661,8 +662,10 @@ export const ManageMatch: React.FC = () => {
       setTeamRed(prev => prev.filter(id => id !== uid));
       setTeamWhite(prev => prev.filter(id => id !== uid));
       
-      // Delete the screenshot from Firestore
-      await deleteDoc(doc(db, 'payment_proofs', `${matchId}_${uid}`));
+      // Delete the screenshot from Firestore only if one was stored
+      if (match.payments?.[uid]?.screenshotUrl === 'firestore_stored') {
+        await deleteDoc(doc(db, 'payment_proofs', `${matchId}_${uid}`));
+      }
     } catch (err) {
       console.error(err);
       alert('Failed to remove player.');
@@ -745,8 +748,10 @@ export const ManageMatch: React.FC = () => {
       
       await updateDoc(doc(db, 'matches', matchId), { roster: newRoster, payments: newPayments });
       
-      // Delete the screenshot from Firestore
-      await deleteDoc(doc(db, 'payment_proofs', `${matchId}_${uid}`));
+      // Delete the screenshot from Firestore only if one was stored
+      if (match.payments?.[uid]?.screenshotUrl === 'firestore_stored') {
+        await deleteDoc(doc(db, 'payment_proofs', `${matchId}_${uid}`));
+      }
     } catch (err) {
       console.error(err);
       alert('Failed to reject payment.');
@@ -969,7 +974,16 @@ export const ManageMatch: React.FC = () => {
                 <span className="bg-gray-200 text-gray-700 text-xs font-bold px-2 py-1 rounded-full">{unassigned.length}</span>
               </div>
               <DroppableContainer id="unassigned" items={unassigned}>
-                {unassigned.map(uid => players[uid] ? <SortablePlayer key={uid} user={players[uid]} disabled={isLocked} onRemove={handleRemoveFromRoster} paymentStatus={getPaymentStatus(uid)} /> : null)}
+                {unassigned.map(uid => players[uid] ? (
+                  <SortablePlayer
+                    key={uid}
+                    user={players[uid]}
+                    disabled={isLocked}
+                    onRemove={handleRemoveFromRoster}
+                    paymentStatus={getPaymentStatus(uid)}
+                    isCashPending={match.payments?.[uid]?.paymentMethod === 'cash' && !match.payments?.[uid]?.verified}
+                  />
+                ) : null)}
                 {unassigned.length === 0 && (
                   <div className="text-center text-gray-400 text-sm mt-8 border-2 border-dashed border-gray-300 rounded-lg py-8">
                     All players assigned.
@@ -1067,6 +1081,7 @@ export const ManageMatch: React.FC = () => {
                     disabled={isLocked} 
                     onRemove={handleRemoveFromRoster} 
                     paymentStatus={getPaymentStatus(uid)} 
+                    isCashPending={match.payments?.[uid]?.paymentMethod === 'cash' && !match.payments?.[uid]?.verified}
                   />
                 ) : null)}
                 {teamRed.length === 0 && (
@@ -1100,6 +1115,7 @@ export const ManageMatch: React.FC = () => {
                     disabled={isLocked} 
                     onRemove={handleRemoveFromRoster} 
                     paymentStatus={getPaymentStatus(uid)} 
+                    isCashPending={match.payments?.[uid]?.paymentMethod === 'cash' && !match.payments?.[uid]?.verified}
                   />
                 ) : null)}
                 {teamWhite.length === 0 && (
@@ -1153,6 +1169,11 @@ export const ManageMatch: React.FC = () => {
             <div className="flex justify-between items-center mb-6">
               <h3 className="text-xl font-bold text-gray-900 flex items-center gap-2">
                 Payments Dashboard
+                {match.paymentsSettled && (
+                  <span className="px-2.5 py-0.5 rounded-full text-xs font-black uppercase bg-emerald-600 text-white shadow-xs">
+                    ALL PAID
+                  </span>
+                )}
               </h3>
               <div className="flex gap-4">
                 <div className="text-sm font-bold text-gray-500 bg-gray-50 px-3 py-1 rounded-lg border border-gray-200">
@@ -1165,28 +1186,50 @@ export const ManageMatch: React.FC = () => {
             </div>
 
             <div className="grid grid-cols-1 lg:grid-cols-2 gap-8">
-              {/* Screenshots (Tier 2/3) */}
+              {/* Screenshots & Pending Cash */}
               <div>
-                <h4 className="font-bold text-gray-700 uppercase tracking-wider text-xs mb-3">Pending Screenshot Verifications</h4>
+                <h4 className="font-bold text-gray-700 uppercase tracking-wider text-xs mb-3">Pending Payment Verifications</h4>
                 <div className="space-y-3">
-                  {match.roster.filter(uid => match.payments?.[uid] && !match.payments[uid].verified).map(uid => (
+                  {match.roster.filter(uid => !match.paidPlayers?.includes(uid) && match.payments?.[uid] && !match.payments[uid].verified).map(uid => {
+                    const payment = match.payments![uid];
+                    const isCash = payment.paymentMethod === 'cash' || !payment.screenshotUrl;
+                    return (
                     <div key={uid} className="flex gap-4 p-3 bg-gray-50 border border-gray-200 rounded-xl items-start">
-                      <PaymentProofImage 
-                        matchId={match.id} 
-                        userId={uid} 
-                        legacyUrl={match.payments![uid].screenshotUrl === "firestore_stored" ? undefined : match.payments![uid].screenshotUrl} 
-                      />
+                      {isCash ? (
+                        <div className="w-16 h-16 rounded-lg bg-amber-100 border border-amber-200 flex flex-col items-center justify-center shrink-0 text-amber-800">
+                          <span className="text-[10px] font-black uppercase">CASH</span>
+                          <span className="text-[9px] font-semibold">Pending</span>
+                        </div>
+                      ) : (
+                        <PaymentProofImage 
+                          matchId={match.id} 
+                          userId={uid} 
+                          legacyUrl={payment.screenshotUrl === "firestore_stored" ? undefined : payment.screenshotUrl} 
+                        />
+                      )}
                       <div className="flex-grow">
-                        <div className="font-bold text-gray-900 mb-1">{players[uid]?.name || uid}</div>
-                        <div className="text-xs text-gray-500 mb-3">Uploaded: {new Date(match.payments![uid].uploadedAt).toLocaleString()}</div>
+                        <div className="font-bold text-gray-900 mb-1 flex items-center gap-2">
+                          <span>{players[uid]?.name || uid}</span>
+                          {payment.paymentMethod === 'cash' && (
+                            <span className="px-1.5 py-0.5 rounded text-[10px] font-black bg-amber-100 text-amber-800 border border-amber-200 uppercase">
+                              Cash
+                            </span>
+                          )}
+                        </div>
+                        <div className="text-xs text-gray-500 mb-3">
+                          {payment.paymentMethod === 'cash' ? 'Joined (Pay Cash Later): ' : 'Uploaded: '}
+                          {new Date(payment.uploadedAt).toLocaleString()}
+                        </div>
                         <div className="flex gap-2">
-                          <button onClick={() => handleVerifyPayment(uid)} className="flex-1 bg-emerald-600 hover:bg-emerald-700 text-white font-bold py-1.5 rounded text-xs transition">Verify (Approve)</button>
+                          <button onClick={() => handleVerifyPayment(uid)} className="flex-1 bg-emerald-600 hover:bg-emerald-700 text-white font-bold py-1.5 rounded text-xs transition">
+                            {payment.paymentMethod === 'cash' ? 'Mark Cash Paid' : 'Verify (Approve)'}
+                          </button>
                           <button onClick={() => handleRejectPayment(uid)} className="flex-1 bg-red-50 hover:bg-red-100 text-red-600 border border-red-200 font-bold py-1.5 rounded text-xs transition">Reject & Kick</button>
                         </div>
                       </div>
                     </div>
-                  ))}
-                  {match.roster.filter(uid => match.payments?.[uid] && !match.payments[uid].verified).length === 0 && (
+                  );})}
+                  {match.roster.filter(uid => !match.paidPlayers?.includes(uid) && match.payments?.[uid] && !match.payments[uid].verified).length === 0 && (
                     <p className="text-sm text-gray-500 italic">No pending verifications.</p>
                   )}
                 </div>
@@ -1208,19 +1251,25 @@ export const ManageMatch: React.FC = () => {
                     <tbody className="divide-y divide-gray-100">
                       {match.roster.map(uid => {
                         const status = getPaymentStatus(uid);
+                        const payment = match.payments?.[uid];
+                        const isCash = payment?.paymentMethod === 'cash';
                         return (
                           <tr key={uid}>
                             <td className="px-4 py-3 font-medium text-gray-900">
                               {players[uid]?.name || uid}
                             </td>
                             <td className="px-4 py-3 text-center">
-                              {match.payments?.[uid]?.screenshotUrl ? (
+                              {payment?.screenshotUrl ? (
                                 <PaymentProofImage 
                                   matchId={match.id} 
                                   userId={uid} 
                                   small 
-                                  legacyUrl={match.payments[uid].screenshotUrl === "firestore_stored" ? undefined : match.payments[uid].screenshotUrl}
+                                  legacyUrl={payment.screenshotUrl === "firestore_stored" ? undefined : payment.screenshotUrl}
                                 />
+                              ) : isCash ? (
+                                <span className="px-1.5 py-0.5 rounded text-[10px] font-black bg-amber-100 text-amber-800 border border-amber-200 uppercase">
+                                  Cash
+                                </span>
                               ) : (
                                 <span className="text-gray-300">-</span>
                               )}
@@ -1230,7 +1279,7 @@ export const ManageMatch: React.FC = () => {
                                 status === 'paid' ? 'bg-emerald-100 text-emerald-700 border-emerald-200' : 
                                 status === 'pending' ? 'bg-amber-100 text-amber-700 border-amber-200' : 'bg-red-50 text-red-600 border-red-200'
                               }`}>
-                                {status}
+                                {status === 'pending' && isCash ? 'cash pending' : status}
                               </span>
                             </td>
                             <td className="px-4 py-3 text-right">

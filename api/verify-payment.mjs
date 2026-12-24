@@ -1,6 +1,26 @@
 const DEFAULT_GEMINI_MODELS = ['gemini-2.5-flash', 'gemini-2.5-flash-lite', 'gemini-3.5-flash-lite'];
 const MAX_BASE64_LENGTH = 4 * 1024 * 1024;
 const GEMINI_TIMEOUT_MS = 8000;
+const CLOCK_SKEW_BUFFER_MS = 2 * 60 * 1000;
+
+function formatIST(ms) {
+  return new Intl.DateTimeFormat('en-IN', {
+    timeZone: 'Asia/Kolkata',
+    dateStyle: 'medium',
+    timeStyle: 'short'
+  }).format(new Date(ms));
+}
+
+function parseTransactionTimestamp(rawIso) {
+  if (!rawIso || typeof rawIso !== 'string') return null;
+  const trimmed = rawIso.trim();
+  // Require both date AND time (reject date-only strings)
+  if (!/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}/.test(trimmed)) return null;
+  // Assume IST (+05:30) if Gemini omitted a timezone offset
+  const hasOffset = /([Zz]|[+-]\d{2}:\d{2})$/.test(trimmed);
+  const parsed = Date.parse(hasOffset ? trimmed : `${trimmed}+05:30`);
+  return Number.isFinite(parsed) ? parsed : null;
+}
 
 function parseDataUrl(dataUrl) {
   const match = /^data:(image\/(?:jpeg|jpg|png|webp));base64,([A-Za-z0-9+/=]+)$/i.exec(dataUrl.trim());
@@ -30,7 +50,9 @@ function buildPrompt(expectedAmount, payeeName, upiId) {
     '4. payeeMatches: Set false ONLY if a clearly unrelated recipient/merchant (e.g. Swiggy, Zomato, Amazon, or a completely different person/UPI ID) is shown. Set true if the payee name or UPI ID matches (including partial/masked UPI IDs or bank-registered name variations) or if recipient details are not shown on the receipt.',
     '5. detectedAmount: Numeric amount shown on the screenshot if readable, otherwise null.',
     '6. utr: Extract the UPI Ref / UTR / Transaction Reference ID (usually 12 digits or alphanumeric ID) if visible, otherwise null.',
-    '7. reason: If any check fails, provide a concise, friendly 1-sentence reason for the user (e.g. "This does not look like a payment confirmation screenshot." or "Screenshot shows ₹100 instead of ₹300."). If all checks pass, set "Payment verified."'
+    '7. transactionDateTime: Extract the PAYMENT RECEIPT transaction date AND time (do NOT use the phone top status bar clock). Return an ISO 8601 string with IST offset "+05:30" (e.g. "2026-12-24T15:05:00+05:30") ONLY if BOTH the date and time of the transaction are clearly readable on the receipt. If date or time is missing, cropped, blurred, or unreadable, return null.',
+    '8. transactionDateTimeText: Exact readable date/time text shown on the receipt if visible, otherwise null.',
+    '9. reason: If any check fails, provide a concise, friendly 1-sentence reason for the user (e.g. "This does not look like a payment confirmation screenshot." or "Screenshot shows ₹100 instead of ₹300."). If all checks pass, set "Payment verified."'
   ].join('\n');
 }
 
@@ -76,6 +98,10 @@ export default async function handler(req, res) {
   }
 
   const expectedAmount = typeof body.expectedAmount === 'number' && body.expectedAmount > 0 ? body.expectedAmount : 0;
+  const matchCreatedAtMs =
+    typeof body.matchCreatedAt === 'string' && Number.isFinite(Date.parse(body.matchCreatedAt))
+      ? Date.parse(body.matchCreatedAt)
+      : null;
   const candidateModels = Array.from(
     new Set([process.env.GEMINI_MODEL, ...DEFAULT_GEMINI_MODELS].filter(Boolean))
   );
@@ -108,6 +134,8 @@ export default async function handler(req, res) {
           payeeMatches: { type: 'BOOLEAN' },
           detectedAmount: { type: 'NUMBER', nullable: true },
           utr: { type: 'STRING', nullable: true },
+          transactionDateTime: { type: 'STRING', nullable: true },
+          transactionDateTimeText: { type: 'STRING', nullable: true },
           reason: { type: 'STRING' }
         },
         required: ['isPaymentScreenshot', 'isSuccessful', 'amountMatches', 'payeeMatches', 'reason']
@@ -145,13 +173,16 @@ export default async function handler(req, res) {
 
       const assessment = JSON.parse(rawText);
       const cleanUtr = assessment.utr ? assessment.utr.trim().replace(/\s+/g, '') : null;
+      const transactionTimeMs = parseTransactionTimestamp(assessment.transactionDateTime);
       const details = {
         model,
         isPaymentScreenshot: assessment.isPaymentScreenshot,
         isSuccessful: assessment.isSuccessful,
         amountMatches: assessment.amountMatches,
         payeeMatches: assessment.payeeMatches,
-        detectedAmount: assessment.detectedAmount ?? null
+        detectedAmount: assessment.detectedAmount ?? null,
+        transactionDateTime: assessment.transactionDateTime ?? null,
+        transactionDateTimeText: assessment.transactionDateTimeText ?? null
       };
 
       if (!assessment.isPaymentScreenshot) {
@@ -185,6 +216,24 @@ export default async function handler(req, res) {
         res.status(200).json({
           status: 'rejected',
           reason: assessment.reason || 'The payment recipient does not match the match payee.',
+          details
+        });
+        return;
+      }
+
+      if (transactionTimeMs === null) {
+        res.status(200).json({
+          status: 'rejected',
+          reason: 'Payment timestamp is not visible or unreadable in this screenshot. Please upload a screenshot that clearly shows the payment date and time.',
+          details
+        });
+        return;
+      }
+
+      if (matchCreatedAtMs !== null && transactionTimeMs < matchCreatedAtMs - CLOCK_SKEW_BUFFER_MS) {
+        res.status(200).json({
+          status: 'rejected',
+          reason: `Payment screenshot timestamp (${formatIST(transactionTimeMs)}) is before this match was created (${formatIST(matchCreatedAtMs)}). Please upload a payment made after the match was posted.`,
           details
         });
         return;

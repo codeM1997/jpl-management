@@ -1,12 +1,14 @@
 import React, { useState, useRef } from 'react';
-import { X, Upload, CheckCircle, AlertTriangle, ShieldCheck, Loader2 } from 'lucide-react';
+import { X, Upload, CheckCircle, AlertTriangle, ShieldCheck, Loader2, Banknote } from 'lucide-react';
 import type { Match } from '../types';
 
 interface PaymentModalProps {
   match: Match;
   userId: string;
+  allowCashPayment?: boolean;
   onClose: () => void;
   onSuccess: (screenshotUrl: string) => Promise<void> | void;
+  onPayCash?: () => Promise<void> | void;
 }
 
 interface VerificationResponse {
@@ -73,11 +75,38 @@ async function isDuplicateFingerprint(fingerprintId: string, matchId: string, us
   }
 }
 
+function toIsoTimestamp(value: unknown): string | undefined {
+  if (!value) return undefined;
+  if (typeof value === 'string') {
+    const parsed = Date.parse(value);
+    return Number.isFinite(parsed) ? new Date(parsed).toISOString() : undefined;
+  }
+  if (value instanceof Date) {
+    return Number.isFinite(value.getTime()) ? value.toISOString() : undefined;
+  }
+  if (typeof value === 'object' && value !== null) {
+    if ('toDate' in value && typeof (value as { toDate: unknown }).toDate === 'function') {
+      const date = (value as { toDate: () => Date }).toDate();
+      return Number.isFinite(date.getTime()) ? date.toISOString() : undefined;
+    }
+    if ('seconds' in value && typeof (value as { seconds: unknown }).seconds === 'number') {
+      const seconds = (value as { seconds: number }).seconds;
+      const nanoseconds =
+        'nanoseconds' in value && typeof (value as { nanoseconds: unknown }).nanoseconds === 'number'
+          ? (value as { nanoseconds: number }).nanoseconds
+          : 0;
+      return new Date(seconds * 1000 + Math.floor(nanoseconds / 1e6)).toISOString();
+    }
+  }
+  return undefined;
+}
+
 async function verifyScreenshotWithAI(
   imageDataUrl: string,
   expectedAmount: number,
   payeeName?: string,
-  upiId?: string
+  upiId?: string,
+  matchCreatedAt?: string
 ): Promise<VerificationResponse> {
   try {
     const response = await fetch('/api/verify-payment', {
@@ -87,7 +116,8 @@ async function verifyScreenshotWithAI(
         imageDataUrl,
         expectedAmount,
         payeeName,
-        upiId
+        upiId,
+        matchCreatedAt
       })
     });
 
@@ -105,8 +135,16 @@ async function verifyScreenshotWithAI(
   }
 }
 
-export const PaymentModal: React.FC<PaymentModalProps> = ({ match, userId, onClose, onSuccess }) => {
+export const PaymentModal: React.FC<PaymentModalProps> = ({
+  match,
+  userId,
+  allowCashPayment = false,
+  onClose,
+  onSuccess,
+  onPayCash
+}) => {
   const [uploading, setUploading] = useState(false);
+  const [payingCash, setPayingCash] = useState(false);
   const [verifying, setVerifying] = useState(false);
   const [preview, setPreview] = useState<string | null>(null);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
@@ -161,7 +199,8 @@ export const PaymentModal: React.FC<PaymentModalProps> = ({ match, userId, onClo
         }
       }
 
-      const aiResult = await verifyScreenshotWithAI(compressedDataUrl, price, match.payeeName, upiId);
+      const matchCreatedAt = toIsoTimestamp(match.createdAt);
+      const aiResult = await verifyScreenshotWithAI(compressedDataUrl, price, match.payeeName, upiId, matchCreatedAt);
       if (requestId !== verificationRequestIdRef.current) return;
 
       console.group('[PaymentAI] Verification Output');
@@ -307,7 +346,8 @@ export const PaymentModal: React.FC<PaymentModalProps> = ({ match, userId, onClo
           </div>
 
           <div className="mb-6">
-            <p className="text-sm font-bold text-gray-700 uppercase tracking-wider mb-2">2. Upload Screenshot</p>
+            <p className="text-sm font-bold text-gray-700 uppercase tracking-wider mb-1">2. Upload Screenshot</p>
+            <p className="text-[11px] text-gray-500 mb-2">Make sure the payment date and time are clearly visible.</p>
 
             {errorMessage && (
               <div className="mb-3 p-3 rounded-xl bg-red-50 border border-red-200 text-red-700 text-xs font-semibold flex items-start gap-2">
@@ -380,7 +420,7 @@ export const PaymentModal: React.FC<PaymentModalProps> = ({ match, userId, onClo
 
           <button
             onClick={handleUpload}
-            disabled={!preview || verifying || uploading}
+            disabled={!preview || verifying || uploading || payingCash}
             className="w-full bg-gray-900 hover:bg-black text-white font-bold py-4 rounded-xl disabled:opacity-50 disabled:cursor-not-allowed flex items-center justify-center gap-2 transition"
           >
             {uploading ? (
@@ -392,6 +432,40 @@ export const PaymentModal: React.FC<PaymentModalProps> = ({ match, userId, onClo
               </>
             )}
           </button>
+
+          {allowCashPayment && onPayCash && (
+            <div className="mt-4">
+              <div className="flex items-center gap-3 mb-3">
+                <div className="flex-1 h-px bg-gray-200" />
+                <span className="text-[11px] font-bold uppercase tracking-wider text-gray-400">or</span>
+                <div className="flex-1 h-px bg-gray-200" />
+              </div>
+              <button
+                onClick={async () => {
+                  setPayingCash(true);
+                  try {
+                    await onPayCash();
+                  } finally {
+                    setPayingCash(false);
+                  }
+                }}
+                disabled={verifying || uploading || payingCash}
+                className="w-full bg-amber-50 hover:bg-amber-100 text-amber-800 border border-amber-300 font-bold py-3.5 rounded-xl disabled:opacity-50 disabled:cursor-not-allowed flex items-center justify-center gap-2 transition"
+              >
+                {payingCash ? (
+                  <div className="w-5 h-5 border-2 border-amber-700 border-t-transparent rounded-full animate-spin"></div>
+                ) : (
+                  <>
+                    <Banknote className="w-5 h-5" />
+                    Pay Cash Later (Join as Pending)
+                  </>
+                )}
+              </button>
+              <p className="text-[11px] text-gray-500 text-center mt-2">
+                Approved for cash payment. Your spot will stay <span className="font-bold text-amber-700">Pending</span> until you pay cash.
+              </p>
+            </div>
+          )}
         </div>
       </div>
     </div>

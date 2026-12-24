@@ -18,6 +18,7 @@ interface AdminPlayerFormData {
   primaryPosition: Position;
   secondaryPosition: Position | '';
   happyAnywhere: boolean;
+  allowCashPayment: boolean;
   pace: number;
   stamina: number;
   dribbling: number;
@@ -35,6 +36,7 @@ const DEFAULT_FORM_DATA: AdminPlayerFormData = {
   primaryPosition: 'MID',
   secondaryPosition: '',
   happyAnywhere: false,
+  allowCashPayment: false,
   pace: 5,
   stamina: 5,
   dribbling: 5,
@@ -100,6 +102,7 @@ export const AdminDashboard: React.FC = () => {
             primaryPosition: norm.primaryPosition,
             secondaryPosition: norm.secondaryPosition || '',
             happyAnywhere: norm.happyAnywhere,
+            allowCashPayment: Boolean(u.allowCashPayment),
             pace: norm.attributes.pace,
             stamina: norm.attributes.stamina,
             dribbling: norm.attributes.dribbling,
@@ -204,6 +207,7 @@ export const AdminDashboard: React.FC = () => {
       primaryPosition: norm.primaryPosition,
       secondaryPosition: norm.secondaryPosition || '',
       happyAnywhere: norm.happyAnywhere,
+      allowCashPayment: Boolean(user.allowCashPayment),
       pace: norm.attributes.pace,
       stamina: norm.attributes.stamina,
       dribbling: norm.attributes.dribbling,
@@ -219,7 +223,7 @@ export const AdminDashboard: React.FC = () => {
     if (!editingPlayer) return;
 
     try {
-      await updateDoc(doc(db, 'users', editingPlayer.uid), {
+      const updatePayload: Record<string, any> = {
         name: editData.name.trim() || editingPlayer.name,
         role: editData.role,
         tier: editData.tier,
@@ -234,7 +238,11 @@ export const AdminDashboard: React.FC = () => {
         defending: editData.defending,
         gameIQ: editData.gameIQ,
         gkRating: editData.gkRating,
-      });
+      };
+      if (isAdmin) {
+        updatePayload.allowCashPayment = editData.allowCashPayment;
+      }
+      await updateDoc(doc(db, 'users', editingPlayer.uid), updatePayload);
       setEditingPlayer(null);
     } catch (err) {
       console.error("Failed to update user:", err);
@@ -663,6 +671,11 @@ export const AdminDashboard: React.FC = () => {
                                     Flex
                                   </span>
                                 )}
+                                {user.allowCashPayment && (
+                                  <span className="text-[10px] bg-amber-100 text-amber-800 font-bold px-1.5 py-0.5 rounded" title="Allowed to join with pending cash payment">
+                                    Cash OK
+                                  </span>
+                                )}
                               </div>
                               <div className="text-xs text-gray-500 mt-0.5 flex items-center gap-1">
                                 <span className="font-bold text-emerald-700 bg-emerald-50 px-1 rounded">{norm.primaryPosition}</span>
@@ -815,6 +828,21 @@ export const AdminDashboard: React.FC = () => {
                           Happy anywhere (Flex Player)
                         </label>
                       </div>
+
+                      {isAdmin && (
+                        <div className="flex items-center gap-2 bg-amber-50 p-2.5 rounded-lg border border-amber-200">
+                          <input
+                            id="editAllowCashPayment"
+                            type="checkbox"
+                            checked={editData.allowCashPayment}
+                            onChange={(e) => setEditData(prev => ({ ...prev, allowCashPayment: e.target.checked }))}
+                            className="w-4 h-4 text-amber-600 rounded border-gray-300"
+                          />
+                          <label htmlFor="editAllowCashPayment" className="text-xs font-bold text-amber-900 cursor-pointer">
+                            Allow Cash Payment (can join with Pending status)
+                          </label>
+                        </div>
+                      )}
                     </div>
 
                     {/* Live Preview in Edit Modal */}

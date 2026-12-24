@@ -131,7 +131,7 @@ export const PlayerDashboard: React.FC = () => {
     fetchNames();
   }, [upcomingMatch, historyMatches, userData?.uid]);
 
-  const handleRSVP = async (intent: 'in' | 'out', screenshotUrl?: string) => {
+  const handleRSVP = async (intent: 'in' | 'out', screenshotUrl?: string, paymentMethod?: 'upi' | 'cash') => {
     if (!upcomingMatch || !userData) return;
 
     const matchRef = doc(db, 'matches', upcomingMatch.id);
@@ -144,7 +144,7 @@ export const PlayerDashboard: React.FC = () => {
       (upcomingMatch.requirePaymentTier23 && userData.tier !== 1)
     );
 
-    if (intent === 'in' && !screenshotUrl && isPaymentRequired && willJoinRoster) {
+    if (intent === 'in' && !screenshotUrl && paymentMethod !== 'cash' && isPaymentRequired && willJoinRoster) {
       setPendingIntent('in');
       setShowPaymentModal(true);
       return;
@@ -198,13 +198,14 @@ export const PlayerDashboard: React.FC = () => {
         }
 
         const updateData: any = { roster, waitlist };
-        if (screenshotUrl) {
+        if (screenshotUrl || paymentMethod === 'cash') {
           const currentPayments = data.payments || {};
           updateData.payments = {
             ...currentPayments,
             [userData.uid]: {
-              screenshotUrl,
+              screenshotUrl: paymentMethod === 'cash' ? '' : (screenshotUrl || ''),
               verified: false,
+              paymentMethod: paymentMethod === 'cash' ? 'cash' : 'upi',
               uploadedAt: new Date().toISOString()
             }
           };
@@ -213,7 +214,7 @@ export const PlayerDashboard: React.FC = () => {
         transaction.update(matchRef, updateData);
       });
 
-      if (screenshotUrl) {
+      if (screenshotUrl || paymentMethod === 'cash') {
         setShowPaymentModal(false);
         setPendingIntent(null);
       }
@@ -360,7 +361,15 @@ export const PlayerDashboard: React.FC = () => {
           </div>
           
           {/* Payment Info for Roster Players */}
-          {isRoster && upcomingMatch.pricePerPerson && upcomingMatch.upiId && !upcomingMatch.payments?.[userData?.uid || ''] && (
+          {isRoster && upcomingMatch.pricePerPerson && !upcomingMatch.paidPlayers?.includes(userData?.uid || '') && upcomingMatch.payments?.[userData?.uid || '']?.paymentMethod === 'cash' && !upcomingMatch.payments?.[userData?.uid || '']?.verified && (
+            <div className="bg-amber-50 border-t border-amber-200 text-amber-800 p-6 text-sm text-center">
+              <p className="font-bold mb-1 flex items-center justify-center gap-1">
+                <AlertCircle className="w-5 h-5" /> Payment Pending (Cash)
+              </p>
+              <p>Please pay <b>₹{upcomingMatch.pricePerPerson}</b> in cash to the organizer.</p>
+            </div>
+          )}
+          {isRoster && upcomingMatch.pricePerPerson && upcomingMatch.upiId && !upcomingMatch.paidPlayers?.includes(userData?.uid || '') && !upcomingMatch.payments?.[userData?.uid || ''] && (
             <div className="bg-blue-50 border-t border-blue-200 text-blue-800 p-6 text-sm text-center">
               <p className="font-bold mb-1 flex items-center justify-center gap-1">
                 <AlertCircle className="w-5 h-5" /> Payment Info
@@ -478,7 +487,15 @@ export const PlayerDashboard: React.FC = () => {
               <h3 className="text-xl font-bold text-gray-900 mb-1">You're In!</h3>
               <p className="text-gray-500 mb-6">See you on the pitch.</p>
               
-              {upcomingMatch.pricePerPerson && upcomingMatch.upiId && !upcomingMatch.payments?.[userData?.uid || ''] && (
+              {upcomingMatch.pricePerPerson && !upcomingMatch.paidPlayers?.includes(userData?.uid || '') && upcomingMatch.payments?.[userData?.uid || '']?.paymentMethod === 'cash' && !upcomingMatch.payments?.[userData?.uid || '']?.verified && (
+                <div className="bg-amber-50 border border-amber-200 text-amber-800 p-4 rounded-xl mb-6 text-sm text-left shadow-sm">
+                  <p className="font-bold mb-1 flex items-center gap-1">
+                    <AlertCircle className="w-4 h-4" /> Payment Pending (Cash)
+                  </p>
+                  <p>Please pay <b>₹{upcomingMatch.pricePerPerson}</b> in cash to the organizer.</p>
+                </div>
+              )}
+              {upcomingMatch.pricePerPerson && upcomingMatch.upiId && !upcomingMatch.paidPlayers?.includes(userData?.uid || '') && !upcomingMatch.payments?.[userData?.uid || ''] && (
                 <div className="bg-blue-50 border border-blue-200 text-blue-800 p-4 rounded-xl mb-6 text-sm text-left shadow-sm">
                   <p className="font-bold mb-1 flex items-center gap-1">
                     <AlertCircle className="w-4 h-4" /> Payment Info
@@ -554,11 +571,13 @@ export const PlayerDashboard: React.FC = () => {
           <PaymentModal
             match={upcomingMatch}
             userId={userData!.uid}
+            allowCashPayment={Boolean(userData?.allowCashPayment)}
             onClose={() => {
               setShowPaymentModal(false);
               setPendingIntent(null);
             }}
-            onSuccess={(url) => handleRSVP(pendingIntent!, url)}
+            onSuccess={(url) => handleRSVP(pendingIntent!, url, 'upi')}
+            onPayCash={() => handleRSVP(pendingIntent!, undefined, 'cash')}
           />
         )}
 
