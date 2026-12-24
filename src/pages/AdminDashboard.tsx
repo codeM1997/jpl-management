@@ -3,7 +3,7 @@ import { Navbar } from '../components/Navbar';
 import { collection, query, where, onSnapshot, doc, updateDoc, deleteDoc, getDocs, setDoc } from 'firebase/firestore';
 import { db } from '../firebase';
 import type { AppUser, Tier, UserRole, Position } from '../types';
-import { Check, X, ShieldAlert, Edit2, SlidersHorizontal } from 'lucide-react';
+import { Check, X, ShieldAlert, Edit2, SlidersHorizontal, Search } from 'lucide-react';
 import { AdminMatches } from '../components/AdminMatches';
 import { useAuth } from '../context/AuthContext';
 import { calculatePositionRatings, normalizePlayer } from '../utils/ratingEngine';
@@ -65,6 +65,17 @@ export const AdminDashboard: React.FC = () => {
   // Player Comparison State (up to 4 players)
   const [comparePlayerUids, setComparePlayerUids] = useState<string[]>([]);
   const [isCompareModalOpen, setIsCompareModalOpen] = useState(false);
+
+  // Search filter for Approved Players tab
+  const [playerSearchQuery, setPlayerSearchQuery] = useState('');
+  const trimmedPlayerSearch = playerSearchQuery.trim().toLowerCase();
+  const filteredApprovedUsers = trimmedPlayerSearch
+    ? approvedUsers.filter(u =>
+        (u.name || '').toLowerCase().includes(trimmedPlayerSearch) ||
+        (u.email || '').toLowerCase().includes(trimmedPlayerSearch) ||
+        (u.phone || '').toLowerCase().includes(trimmedPlayerSearch)
+      )
+    : approvedUsers;
 
   const handleToggleCompare = (uid: string) => {
     setComparePlayerUids(prev => {
@@ -593,31 +604,59 @@ export const AdminDashboard: React.FC = () => {
 
         {activeTab === 'players' && (
           <div className="space-y-4">
-            <div className="flex flex-col sm:flex-row justify-between items-start sm:items-center gap-3 bg-white p-4 rounded-xl border border-gray-200 shadow-xs">
-              <div>
-                <h3 className="font-bold text-gray-900 text-base">Approved Players Directory</h3>
-                <p className="text-xs text-gray-500">Official Sunday 6v6 Player Ratings & Position Preferences</p>
-              </div>
-              <div className="flex items-center gap-2 flex-wrap">
-                <button
-                  onClick={() => setIsCompareModalOpen(true)}
-                  className="bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-bold py-2.5 px-4 rounded-xl transition shadow-xs flex items-center gap-2 cursor-pointer"
-                >
-                  <SlidersHorizontal className="w-3.5 h-3.5" />
-                  <span>Compare Players {comparePlayerUids.length > 0 ? `(${comparePlayerUids.length}/4)` : ''}</span>
-                </button>
-                {isAdmin && import.meta.env.DEV && (
+            <div className="bg-white p-4 rounded-xl border border-gray-200 shadow-xs space-y-3">
+              <div className="flex flex-col sm:flex-row justify-between items-start sm:items-center gap-3">
+                <div>
+                  <h3 className="font-bold text-gray-900 text-base">Approved Players Directory</h3>
+                  <p className="text-xs text-gray-500">Official Sunday 6v6 Player Ratings & Position Preferences</p>
+                </div>
+                <div className="flex items-center gap-2 flex-wrap">
                   <button
-                    onClick={handleSeedOfficialPlayers}
-                    disabled={isSeeding}
-                    className="bg-emerald-600 hover:bg-emerald-700 disabled:opacity-50 text-white text-xs font-bold py-2.5 px-4 rounded-xl transition shadow-xs flex items-center gap-2 cursor-pointer"
-                    title="Visible only in local development"
+                    onClick={() => setIsCompareModalOpen(true)}
+                    className="bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-bold py-2.5 px-4 rounded-xl transition shadow-xs flex items-center gap-2 cursor-pointer"
                   >
-                    <span>🌱</span>
-                    <span>{isSeeding ? 'Seeding Official Players...' : 'Seed Official Players (24)'}</span>
-                    <span className="text-[9px] bg-emerald-800 text-emerald-200 px-1.5 py-0.5 rounded font-mono uppercase tracking-wide">Dev Only</span>
+                    <SlidersHorizontal className="w-3.5 h-3.5" />
+                    <span>Compare Players {comparePlayerUids.length > 0 ? `(${comparePlayerUids.length}/4)` : ''}</span>
                   </button>
-                )}
+                  {isAdmin && import.meta.env.DEV && (
+                    <button
+                      onClick={handleSeedOfficialPlayers}
+                      disabled={isSeeding}
+                      className="bg-emerald-600 hover:bg-emerald-700 disabled:opacity-50 text-white text-xs font-bold py-2.5 px-4 rounded-xl transition shadow-xs flex items-center gap-2 cursor-pointer"
+                      title="Visible only in local development"
+                    >
+                      <span>🌱</span>
+                      <span>{isSeeding ? 'Seeding Official Players...' : 'Seed Official Players (24)'}</span>
+                      <span className="text-[9px] bg-emerald-800 text-emerald-200 px-1.5 py-0.5 rounded font-mono uppercase tracking-wide">Dev Only</span>
+                    </button>
+                  )}
+                </div>
+              </div>
+
+              <div className="flex flex-col sm:flex-row sm:items-center gap-2">
+                <div className="relative flex-grow">
+                  <Search className="w-4 h-4 text-gray-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+                  <input
+                    type="text"
+                    value={playerSearchQuery}
+                    onChange={(e) => setPlayerSearchQuery(e.target.value)}
+                    placeholder="Search by name, email, or phone..."
+                    className="w-full pl-9 pr-9 py-2 text-sm border border-gray-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-emerald-500 focus:border-emerald-500"
+                  />
+                  {playerSearchQuery && (
+                    <button
+                      type="button"
+                      onClick={() => setPlayerSearchQuery('')}
+                      className="absolute right-2.5 top-1/2 -translate-y-1/2 text-gray-400 hover:text-gray-600 p-0.5 rounded"
+                      aria-label="Clear search"
+                    >
+                      <X className="w-4 h-4" />
+                    </button>
+                  )}
+                </div>
+                <span className="text-xs font-medium text-gray-500 shrink-0">
+                  Showing {filteredApprovedUsers.length} of {approvedUsers.length} players
+                </span>
               </div>
             </div>
 
@@ -625,6 +664,10 @@ export const AdminDashboard: React.FC = () => {
               {approvedUsers.length === 0 ? (
                 <div className="p-12 text-center text-gray-500">
                   No approved players yet.
+                </div>
+              ) : filteredApprovedUsers.length === 0 ? (
+                <div className="p-12 text-center text-gray-500">
+                  No players match your search.
                 </div>
               ) : (
                 <table className="min-w-full divide-y divide-gray-200">
@@ -641,7 +684,7 @@ export const AdminDashboard: React.FC = () => {
                   </tr>
                 </thead>
                 <tbody className="bg-white divide-y divide-gray-200">
-                  {approvedUsers.map((user) => {
+                  {filteredApprovedUsers.map((user) => {
                     const norm = normalizePlayer(user);
                     const isChecked = comparePlayerUids.includes(user.uid);
                     return (
